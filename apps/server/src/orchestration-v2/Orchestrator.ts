@@ -19099,6 +19099,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.filter(
         (stored) =>
           stored.event.type === "provider-turn.updated" &&
+          stored.event.payload.runAttemptId !== null &&
           stored.event.payload.status === "running",
       ),
       Stream.runForEach(

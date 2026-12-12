@@ -872,6 +872,7 @@ describe("OpenCode 2 through the orchestrator", () => {
         });
         const thread = threadCommands({ name: "opencode2-background-in-turn", worktreePath: cwd });
         const ids = yield* IdAllocator.IdAllocatorV2;
+        const queueReads = new Set<ThreadId>();
         const result = yield* runOrchestratorV2ProviderReplayScenario(
           {
             name: "opencode2-background-in-turn",
@@ -892,6 +893,15 @@ describe("OpenCode 2 through the orchestrator", () => {
             ],
           },
           OpenCode2OrchestratorReplayHarness,
+          {
+            wrapProjectionStore: (store) => ({
+              ...store,
+              getThreadRecords: (threadId, fields, filter) => {
+                if (filter?.runStatuses?.includes("queued")) queueReads.add(threadId);
+                return store.getThreadRecords(threadId, fields, filter);
+              },
+            }),
+          },
         ).pipe(provideDeterministicTestRuntime);
         const projection = result.projections.get(thread.threadId);
         assert.isDefined(projection);
@@ -900,6 +910,8 @@ describe("OpenCode 2 through the orchestrator", () => {
           projection!.runs.map((candidate) => candidate.status),
           ["completed"],
         );
+        // Only the parent has a run to steer. Native child progress must not read a queue.
+        assert.deepEqual([...queueReads], [thread.threadId]);
         assert.lengthOf(projection!.subagents, 1);
         assert.deepInclude(projection!.subagents[0], { status: "completed" });
         assert.include(projection!.subagents[0]?.result ?? "", "CHILD_OK");
