@@ -470,7 +470,7 @@ const MAX_LEAD_IN = 400;
  * voice reads the word in context, unless that sentence runs too long before it.
  */
 export function readAloudSentenceStart(text: string, at: number) {
-  const ends = [...text.slice(0, at).matchAll(/[.!?؟۔。！？]\s+|\n/gu)];
+  const ends = [...text.slice(0, at).matchAll(/[.!?؟۔]\s+|[。！？]+["'”’）」』]?\s*|\n/gu)];
   const end = ends.at(-1);
   const start = end ? end.index + end[0].length : 0;
   return at - start > MAX_LEAD_IN ? at : start;
@@ -480,14 +480,22 @@ export function splitReadAloudText(text: string, limit = 3500) {
   return splitReadAloudSpans(text, limit).map((span) => span.text);
 }
 
-/** The whitespace-delimited word of `text` that holds `index`, such as a speech boundary. */
+// A Chinese or Japanese sentence may have no spaces. Keep its punctuation and closing quote
+// with it, and use the same boundaries to match rendered text and to seek in speech.
+const SPOKEN_WORD = /[^\s。！？]*[。！？]+["'”’）」』]?|[^\s。！？]+/gu;
+
+/** The word of `text` that holds `index`, such as a speech boundary. */
 export function spokenWordAt(text: string, index: number) {
   let start = Math.max(0, Math.min(index, text.length));
   while (start < text.length && SPACE.test(text.charAt(start))) start++;
-  let end = start;
+  const at = start;
   while (start > 0 && !SPACE.test(text.charAt(start - 1))) start--;
-  while (end < text.length && !SPACE.test(text.charAt(end))) end++;
-  return { start, end };
+  for (const word of text.slice(start).matchAll(SPOKEN_WORD)) {
+    const from = start + word.index;
+    const end = from + word[0].length;
+    if (end > at || end === text.length) return { start: from, end };
+  }
+  return { start: at, end: at };
 }
 
 /**
@@ -591,7 +599,7 @@ const RESYNC_RUN = 3;
 /** Words of `text` compared by letters and digits only, so markup and punctuation do not count. */
 function comparedWords(text: string): ComparedWord[] {
   const words: ComparedWord[] = [];
-  for (const match of text.matchAll(/\S+/g)) {
+  for (const match of text.matchAll(SPOKEN_WORD)) {
     const key = match[0].toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
     if (key) words.push({ key, start: match.index, end: match.index + match[0].length });
   }

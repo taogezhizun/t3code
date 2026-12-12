@@ -387,6 +387,13 @@ it("reads from a tapped word, else from the block of the line tapped", () => {
     word: false,
   });
   expect(readAloudTapAtShown(markdown, "\uFFFC", 0)).toBeNull();
+
+  const reply = "构建完成。接下来验证测试。最后提交。";
+  const at = reply.indexOf("验证");
+  const from = reply.indexOf("接下来");
+  expect(readAloudTapAtShown(reply, reply, at)).toEqual({ from, word: true });
+  expect(readAloudSourceAtShown(reply, reply, at)).toBe(from);
+  expect(spokenWordAt(reply, at)).toEqual({ start: from, end: reply.indexOf("最后") });
 });
 
 it("maps a place in the text a renderer shows to the block reading starts from", () => {
@@ -448,6 +455,7 @@ it("picks speech up from the start of a word's sentence, unless that runs too lo
   for (const [spoken, word, sentence] of [
     ["هل فشل الاختبار؟ نعم، كان المنفذ مشغولا.", "المنفذ", "نعم"],
     ["ٹیسٹ ناکام ہوا۔ سرور دوبارہ شروع کریں۔", "دوبارہ", "سرور"],
+    ["「完了！」次にテストを実行。", "実行", "次に"],
   ] as const)
     expect(readAloudSentenceStart(spoken, spoken.indexOf(word))).toBe(spoken.indexOf(sentence));
   const long = `${"word ".repeat(100)}end`;
