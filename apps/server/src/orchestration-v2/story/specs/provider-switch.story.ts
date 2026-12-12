@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
 
 import { Provider, Story, Thread } from "../Story.ts";
 
@@ -22,6 +22,55 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     },
   });
   const { codex, claude } = story.providers;
+
+  it.effect.each(["immediate", "queued"] as const)(
+    "hands off only the conversation resumed on a schedule's session (%s switch)",
+    (delivery) => {
+      const id = Thread.ref("resumed-schedule");
+      return story(
+        Story.runningTurn(id, "review the change"),
+        Story.emit(Provider.turnCompleted(id)),
+        Story.when(
+          Thread.send(id, "scheduled build", {
+            modelSelection: claudeModel,
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("schedule:build"),
+          }),
+        ),
+        Story.call(codex.unloadThread, { threadId: id }),
+        Story.succeed(codex.unloadThread),
+        Story.turnStarts(id, /scheduled build/, { provider: claude }),
+        Story.emit(Provider.assistantMessage(id, "scheduled output")),
+        Story.emit(Provider.turnCompleted(id)),
+
+        Story.when(Thread.switchProvider(id, claudeModel)),
+        Story.when(Thread.send(id, "which test?")),
+        Story.turnStarts(id, /which test/, { provider: claude }),
+        ...(delivery === "queued"
+          ? [Story.when(Thread.queue(id, "run that test", { modelSelection: codexModel }))]
+          : []),
+        Story.emit(Provider.assistantMessage(id, "Check cache eviction.")),
+        Story.emit(Provider.turnCompleted(id)),
+        ...(delivery === "immediate"
+          ? [
+              Story.when(Thread.switchProvider(id, codexModel)),
+              Story.when(Thread.send(id, "run that test")),
+            ]
+          : []),
+        Story.call(claude.unloadThread, { threadId: id }),
+        Story.succeed(claude.unloadThread),
+        Story.turnStarts(id, /Check cache eviction[\s\S]*run that test/, { provider: codex }),
+        Story.emit(Provider.turnCompleted(id)),
+        Story.projection(id, (p) => {
+          assert.equal(p.runs[1]?.providerThreadId, p.runs[2]?.providerThreadId);
+          const handoff = p.contextHandoffs.at(-1);
+          assert.isDefined(handoff);
+          assert.deepEqual(handoff.coveredRunOrdinals, { from: 3, to: 3 });
+          assert.notInclude(handoff.summaryText, "scheduled");
+        }),
+      );
+    },
+  );
 
   it.effect("hands conversation context to the new provider and back again across switches", () => {
     const t1 = Thread.ref("round-trip-switch");

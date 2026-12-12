@@ -82,6 +82,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
   type ProviderThreadId,
+  type ScheduledTaskId,
   type ProviderDriverKind,
   RunId,
   RUN_STOPPED_BY_USER_REASON,
@@ -97,10 +98,9 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import { modelSwitchSince } from "./modelSwitch.ts";
+import { isShownUserMessageItem, modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
-  isScheduledFreshRun,
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
@@ -1638,41 +1638,79 @@ function appendContextHandoffId(
   return handoffId === null ? handoffIds : Array.from(new Set([...handoffIds, handoffId]));
 }
 
-/** The provider thread a message continues: the active one, unless a fresh-session schedule run started it or it predates the latest fresh start. */
+/**
+ * A fresh scheduled session stays separate until a conversation prompt resumes it. Provider
+ * wakes also advance lastRunOrdinal, but have no user prompt. Keep the schedule and those
+ * earlier wakes out of handoffs even after the session joins the conversation.
+ */
+function scheduleContext({
+  runs,
+  turnItems,
+}: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">) {
+  const isolatedThreads = new Set<ProviderThreadId>();
+  const isolatedRuns = new Set<RunId>();
+  const freshSchedules = new Set<ScheduledTaskId>();
+  let prompts: Set<RunId> | undefined;
+  for (const run of runs) {
+    if (run.status === "queued" || run.status === "rolled_back" || cancelledBeforeStart(run))
+      continue;
+    const id = run.providerThreadId;
+    const task = run.freshContext ? scheduledRunTaskId(run, turnItems) : undefined;
+    if (task !== undefined) {
+      freshSchedules.add(task);
+      if (id !== null) isolatedThreads.add(id);
+    } else {
+      if (id === null || !isolatedThreads.has(id)) continue;
+      prompts ??= new Set(
+        turnItems.flatMap((item) =>
+          item.type === "user_message" &&
+          item.scheduledTaskId === undefined &&
+          item.runId !== null &&
+          isShownUserMessageItem(item)
+            ? [item.runId]
+            : [],
+        ),
+      );
+      if (prompts.has(run.id)) {
+        isolatedThreads.delete(id);
+        continue;
+      }
+    }
+    isolatedRuns.add(run.id);
+  }
+
+  // A schedule launching a thread sent its first run without freshContext.
+  const first = runs[0];
+  const launchTask =
+    freshSchedules.size > 0 && first?.ordinal === 1
+      ? scheduledRunTaskId(first, turnItems)
+      : undefined;
+  return {
+    scheduleOnly: (thread: OrchestrationV2ProviderThread) =>
+      isolatedThreads.has(thread.id) ||
+      (thread.firstRunOrdinal === 1 &&
+        thread.lastRunOrdinal === 1 &&
+        launchTask !== undefined &&
+        freshSchedules.has(launchTask)),
+    isSourceRun: (run: OrchestrationV2Run) => isHandoffSourceRun(run) && !isolatedRuns.has(run.id),
+  };
+}
+
+/** A message continues the active conversation unless it is a schedule-only session or predates the latest fresh start. */
 function conversationProviderThread(
   projection: Pick<
     OrchestrationV2ThreadProjection,
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
+  scheduleOnly: (thread: OrchestrationV2ProviderThread) => boolean,
 ): OrchestrationV2ProviderThread | undefined {
-  const freshScheduleIds = new Set(
-    projection.runs
-      .filter(
-        (run) =>
-          run.status !== "queued" &&
-          !cancelledBeforeStart(run) &&
-          isScheduledFreshRun(run, projection.turnItems),
-      )
-      .map((run) => scheduledRunTaskId(run, projection.turnItems)),
-  );
-  // A fresh-session schedule that launched the thread sent its first run without freshContext;
-  // once another run continued that session, it is the thread's conversation.
-  const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) =>
-    projection.runs.some(
-      (run) =>
-        run.ordinal === providerThread.firstRunOrdinal &&
-        (isScheduledFreshRun(run, projection.turnItems) ||
-          (run.ordinal === 1 &&
-            providerThread.lastRunOrdinal === run.ordinal &&
-            freshScheduleIds.has(scheduledRunTaskId(run, projection.turnItems)))),
-    );
   const active = projection.providerThreads.find(
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
   );
   if (active === undefined) return active;
   const boundary = contextBoundaryOrdinal(projection);
   // A pre-clear session that is still alive (background work) can become active again on its updates.
-  if (!startedByScheduledFreshRun(active) && !providerThreadPredatesBoundary(active, boundary)) {
+  if (!scheduleOnly(active) && !providerThreadPredatesBoundary(active, boundary)) {
     return active;
   }
   return (
@@ -1683,7 +1721,7 @@ function conversationProviderThread(
           candidate.ownerNodeId === null &&
           candidate.lastRunOrdinal !== null &&
           !providerThreadPredatesBoundary(candidate, boundary) &&
-          !startedByScheduledFreshRun(candidate),
+          !scheduleOnly(candidate),
       )
       .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
     active
@@ -1701,6 +1739,7 @@ function dispatchProviderThread(
   >,
   message: Pick<OrchestrationV2ConversationMessage, "notification" | "delegatedCompletion">,
   freshContext: boolean,
+  scheduleOnly: (thread: OrchestrationV2ProviderThread) => boolean,
 ): OrchestrationV2ProviderThread | undefined {
   if (freshContext || message.notification !== undefined) {
     return projection.providerThreads.find(
@@ -1718,7 +1757,7 @@ function dispatchProviderThread(
   return parentProviderThread !== undefined &&
     !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection))
     ? parentProviderThread
-    : conversationProviderThread(projection);
+    : conversationProviderThread(projection, scheduleOnly);
 }
 
 /** Threads with no started run (imported, or reserved by another queued run) never cross it. */
@@ -2967,7 +3006,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         freshContext && queuedMessage.scheduledTaskId === undefined
           ? pendingForkTransferForThread(projection)
           : undefined;
-      const activeProviderThread = dispatchProviderThread(projection, queuedMessage, freshContext);
+      let schedules = scheduleContext(projection);
+      const activeProviderThread = dispatchProviderThread(
+        projection,
+        queuedMessage,
+        freshContext,
+        schedules.scheduleOnly,
+      );
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
       // A run queued before a fresh run started is bound to the conversation that run left behind.
       const followsLatestContext =
@@ -3030,6 +3075,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           projection.thread.modelSelection.instanceId !== queuedRun.providerInstanceId)
       ) {
         projection = yield* readCommandProjection(threadId);
+        schedules = scheduleContext(projection);
       }
       const switchPlan =
         selectionChanged || switchFromActiveProvider
@@ -3133,7 +3179,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
       const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-      const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+      const { isSourceRun } = schedules;
+      const latestHandoffRun = projection.runs.findLast(isSourceRun);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
         queuedProviderThread.id,
@@ -3146,7 +3193,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? []
           : projection.runs.filter(
               (run) =>
-                isHandoffSourceRun(run) &&
+                isSourceRun(run) &&
                 run.ordinal >= contextBoundary &&
                 run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
                 run.ordinal <= latestHandoffRun.ordinal,
@@ -8826,10 +8873,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
+    const { scheduleOnly, isSourceRun } = scheduleContext(projection);
     const activeProviderThread = dispatchProviderThread(
       projection,
       { ...command, delegatedCompletion },
       freshContext,
+      scheduleOnly,
     );
     const activeRun = projection.runs.find(isActiveRun);
     // Messages after failed or stopped worktree setup must wait for a worktree,
@@ -9340,7 +9389,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-    const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+    const latestHandoffRun = projection.runs.findLast(isSourceRun);
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
@@ -10106,7 +10155,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? []
         : projection.runs.filter(
             (run) =>
-              isHandoffSourceRun(run) &&
+              isSourceRun(run) &&
               run.ordinal >= contextBoundary &&
               run.ordinal >
                 (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
