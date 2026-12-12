@@ -155,6 +155,7 @@ export const PullRequestLocalFailure = Schema.Union([
   Schema.Literals([
     "project-unreadable",
     "several-repositories",
+    "repository-not-tracked",
     "unknown-host",
     "push-hooks-declined",
     "push-hooks-unconfirmed",
@@ -171,6 +172,7 @@ export type PullRequestLocalFailure = typeof PullRequestLocalFailure.Type;
 const LOCAL_FAILURE_CODES = {
   "project-unreadable": "PullRequestProjectUnreadable",
   "several-repositories": "PullRequestSeveralRepositories",
+  "repository-not-tracked": "PullRequestRepositoryNotTracked",
   "unknown-host": "PullRequestUnknownHost",
   "push-hooks-declined": "PullRequestPushHooksDeclined",
   "push-hooks-unconfirmed": "PullRequestPushHooksUnconfirmed",
@@ -775,6 +777,10 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    repositoryPath: Schema.optional(Schema.NonEmptyString).annotate({
+      description:
+        "In a multi-repository folder, select a tracked Git checkout by its absolute path or its path relative to the thread's folder.",
+    }),
     head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.String,
