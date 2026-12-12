@@ -93,8 +93,17 @@ export function parseGrepOutput(
       continue;
     }
     if (inline) {
+      const fileName = inline[1] ?? "";
+      const lineNumber = Number(inline[2]);
+      // An adjacent path-N-text context row can itself contain :digits: and look like a match.
+      if (
+        (lineNumber > 1 && lines[index - 1]?.startsWith(`${fileName}-${lineNumber - 1}-`)) ||
+        nextLine.startsWith(`${fileName}-${lineNumber + 1}-`)
+      ) {
+        return undefined;
+      }
       ripgrepFormat = "inline";
-      matches.push({ fileName: inline[1] ?? "", line: Number(inline[2]), text: inline[3] ?? "" });
+      matches.push({ fileName, line: lineNumber, text: inline[3] ?? "" });
       continue;
     }
     if (colonHeading) {

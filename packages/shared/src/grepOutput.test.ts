@@ -119,6 +119,8 @@ describe("parseGrepOutput", () => {
   it.each([
     ["a file list", "/repo/a.ts\n/repo/b.ts"],
     ["no matches", "No files found"],
+    ["leading inline context", "app.log-1-12:34:56 start\napp.log:2:needle"],
+    ["trailing inline context", "app.log:2:needle\napp.log-3-done"],
   ])("leaves %s raw", (_name, output) => {
     expect(parseGrepOutput(output, "/repo")).toBeUndefined();
   });
