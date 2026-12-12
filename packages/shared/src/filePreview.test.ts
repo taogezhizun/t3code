@@ -133,6 +133,8 @@ describe("attachment preview classification", () => {
     ["setup.ps1", "application/x-powershell", "text"],
     ["Thread-0123456789abcdef.jsonl", "application/x-ndjson", "text"],
     ["build.bat", "application/x-bat", "text"],
+    ["build.bat", "application/x-msdownload", "text"],
+    ["setup.exe", "application/x-msdownload", "unsupported"],
     ["episode.srt", "application/x-subrip", "text"],
     ["episode.srt", "", "text"],
     ["episode.sami", "application/x-sami", "text"],

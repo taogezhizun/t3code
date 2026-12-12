@@ -117,6 +117,11 @@ export function filePreviewKind(
   if (
     mime.startsWith("text/") ||
     (extension === ".tsx" && mime === "application/x-tiled-tsx") ||
+    // Match mime-db's script types by extension too: x-msdownload also covers executables.
+    (extension === ".sh" && mime === "application/x-sh") ||
+    (extension === ".php" && mime === "application/x-httpd-php") ||
+    (extension === ".cjs" && mime === "application/node") ||
+    (extension === ".bat" && mime === "application/x-msdownload") ||
     // Windows labels .csv files as Excel sheets when Excel is installed.
     (extension === ".csv" && mime === "application/vnd.ms-excel") ||
     /^(application\/(json|json5|.*\+json|x-ndjson|xml|xml-dtd|xml-external-parsed-entity|.*\+xml|javascript|x-javascript|yaml|.*\+yaml|x-yaml|toml|sql|typescript|x-shellscript|x-ruby|x-php|x-perl|x-awk|x-csh|x-fishscript|x-powershell|x-bat|x-subrip|x-sami|x-desktop|vnd\.coffeescript|vnd\.dart))$/.test(
