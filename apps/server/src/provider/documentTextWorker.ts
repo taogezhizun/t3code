@@ -396,6 +396,27 @@ function formatOfficeMathScript(node: XmlNode) {
   else if (sup) node.children.push("^", ...groupOfficeMathOperand(sup));
 }
 
+// Quote the whole cell even when its punctuation is split across MathML tokens.
+// A nested table already formatted its own cells and separators.
+function quoteMathmlCell(cell: XmlNode) {
+  let quote = false;
+  const escape = (value: string) => {
+    if (!/[,;"]/.test(value)) return value;
+    quote = true;
+    return value.replaceAll('"', '""');
+  };
+  const visit = (node: XmlNode) => {
+    if (node.mathmlTablePart === "mtable") return;
+    if (node.imageDescription !== undefined) node.imageDescription = escape(node.imageDescription);
+    for (const [index, child] of node.children.entries()) {
+      if (typeof child === "string") node.children[index] = escape(child);
+      else visit(child);
+    }
+  };
+  visit(cell);
+  if (quote) cell.children = ['"', ...cell.children, '"'];
+}
+
 // MathML tables also align equations and cases. Keep their original fences and stay inline.
 function formatMathmlTable(node: XmlNode, ancestors: readonly XmlNode[]) {
   const isText = (child: XmlNode | string) => typeof child === "string" && child.trim() !== "";
@@ -414,6 +435,9 @@ function formatMathmlTable(node: XmlNode, ancestors: readonly XmlNode[]) {
       // A trailing tab alone would be trimmed at the end of the document.
       parts.push(cell.hasText ? cell : "[empty]");
     }
+  }
+  if (separator === ", ") {
+    for (const part of parts) if (typeof part !== "string") quoteMathmlCell(part);
   }
   const nested = ancestors.some((ancestor) => ancestor.mathmlTablePart === "mtd");
   node.mathExpression = true;
